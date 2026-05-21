@@ -8,19 +8,35 @@ const int WIDTH = 7680;
 const int HEIGHT = 4320;
 const int MAX_ITER = 1000;
 
+// Estructura rellenada (padded) para prevenir False Sharing
+struct alignas(64) PaddedData {
+    long long pixels_processed;
+};
+
 void generateMandelbrotOMP(std::vector<int>& image) {
-    #pragma omp parallel for schedule(dynamic, 16)
-    for (int y = 0; y < HEIGHT; ++y) {
-        for (int x = 0; x < WIDTH; ++x) {
-            std::complex<float> point((float)x/WIDTH * 3.5f - 2.5f, (float)y/HEIGHT * 2.0f - 1.0f);
-            std::complex<float> z(0, 0);
-            int iter = 0;
-            while (std::abs(z) < 2.0f && iter < MAX_ITER) {
-                z = z * z + point;
-                iter++;
+    int max_threads = omp_get_max_threads();
+    std::vector<PaddedData> thread_stats(max_threads, {0});
+
+    #pragma omp parallel
+    {
+        int tid = omp_get_thread_num();
+        long long local_count = 0;
+
+        #pragma omp for schedule(dynamic, 16)
+        for (int y = 0; y < HEIGHT; ++y) {
+            for (int x = 0; x < WIDTH; ++x) {
+                std::complex<float> point((float)x/WIDTH * 3.5f - 2.5f, (float)y/HEIGHT * 2.0f - 1.0f);
+                std::complex<float> z(0, 0);
+                int iter = 0;
+                while (std::abs(z) < 2.0f && iter < MAX_ITER) {
+                    z = z * z + point;
+                    iter++;
+                }
+                image[y * WIDTH + x] = iter;
+                local_count++;
             }
-            image[y * WIDTH + x] = iter;
         }
+        thread_stats[tid].pixels_processed = local_count;
     }
 }
 
@@ -52,15 +68,11 @@ std::vector<int> calculateHistogram(const std::vector<int>& image) {
     
     #pragma omp parallel
     {
-        // Arreglo local para evitar colisiones
         std::vector<int> local_hist(MAX_ITER + 1, 0);
-        
         #pragma omp for schedule(static) nowait
         for (int i = 0; i < WIDTH * HEIGHT; ++i) {
             local_hist[image[i]]++;
         }
-        
-        // Reducción segura al global
         #pragma omp critical
         {
             for(int i = 0; i <= MAX_ITER; ++i) {
@@ -75,7 +87,6 @@ int main() {
     std::vector<int> image(WIDTH * HEIGHT);
     std::vector<int> blurredImage(WIDTH * HEIGHT);
     
-    std::cout << "Procesando versión optimizada con Histograma...\n";
     auto start = std::chrono::high_resolution_clock::now();
     
     generateMandelbrotOMP(image);
@@ -84,7 +95,7 @@ int main() {
     
     auto end = std::chrono::high_resolution_clock::now();
     std::chrono::duration<double> diff = end - start;
-    std::cout << "Tiempo total: " << diff.count() << " segundos\n";
+    std::cout << "Tiempo con mitigación False Sharing: " << diff.count() << " segundos\n";
     
     return 0;
 }
