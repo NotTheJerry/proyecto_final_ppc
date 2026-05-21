@@ -8,7 +8,6 @@ const int WIDTH = 7680;
 const int HEIGHT = 4320;
 const int MAX_ITER = 1000;
 
-// Estructura rellenada (padded) para prevenir False Sharing
 struct alignas(64) PaddedData {
     long long pixels_processed;
 };
@@ -40,7 +39,7 @@ void generateMandelbrotOMP(std::vector<int>& image) {
     }
 }
 
-void applyGaussianBlurOMP(const std::vector<int>& input, std::vector<int>& output) {
+void applyGaussianBlurSPMD(const std::vector<int>& input, std::vector<int>& output) {
     float kernel[5][5] = {
         {1/256.f, 4/256.f,  6/256.f,  4/256.f,  1/256.f},
         {4/256.f, 16/256.f, 24/256.f, 16/256.f, 4/256.f},
@@ -49,23 +48,35 @@ void applyGaussianBlurOMP(const std::vector<int>& input, std::vector<int>& outpu
         {1/256.f, 4/256.f,  6/256.f,  4/256.f,  1/256.f}
     };
     
-    #pragma omp parallel for
-    for (int y = 2; y < HEIGHT - 2; ++y) {
-        for (int x = 2; x < WIDTH - 2; ++x) {
-            float sum = 0.0f;
-            for (int ky = -2; ky <= 2; ++ky) {
-                for (int kx = -2; kx <= 2; ++kx) {
-                    sum += input[(y + ky) * WIDTH + (x + kx)] * kernel[ky+2][kx+2];
+    // Estructura SPMD
+    #pragma omp parallel
+    {
+        int tid = omp_get_thread_num();
+        int num_threads = omp_get_num_threads();
+        
+        int rows_per_thread = (HEIGHT - 4) / num_threads;
+        int start_y = 2 + tid * rows_per_thread;
+        int end_y = (tid == num_threads - 1) ? (HEIGHT - 2) : (start_y + rows_per_thread);
+        
+        for (int y = start_y; y < end_y; ++y) {
+            for (int x = 2; x < WIDTH - 2; ++x) {
+                float sum = 0.0f;
+                
+                // Vectorización explícita sobre memoria alineada
+                #pragma omp simd reduction(+:sum) aligned(input: 64)
+                for (int ky = -2; ky <= 2; ++ky) {
+                    for (int kx = -2; kx <= 2; ++kx) {
+                        sum += input[(y + ky) * WIDTH + (x + kx)] * kernel[ky+2][kx+2];
+                    }
                 }
+                output[y * WIDTH + x] = static_cast<int>(sum);
             }
-            output[y * WIDTH + x] = static_cast<int>(sum);
         }
     }
 }
 
 std::vector<int> calculateHistogram(const std::vector<int>& image) {
     std::vector<int> global_histogram(MAX_ITER + 1, 0);
-    
     #pragma omp parallel
     {
         std::vector<int> local_hist(MAX_ITER + 1, 0);
@@ -90,12 +101,12 @@ int main() {
     auto start = std::chrono::high_resolution_clock::now();
     
     generateMandelbrotOMP(image);
-    applyGaussianBlurOMP(image, blurredImage);
+    applyGaussianBlurSPMD(image, blurredImage); // Ahora usando la SPMD
     std::vector<int> hist = calculateHistogram(image);
     
     auto end = std::chrono::high_resolution_clock::now();
     std::chrono::duration<double> diff = end - start;
-    std::cout << "Tiempo con mitigación False Sharing: " << diff.count() << " segundos\n";
+    std::cout << "Tiempo de ejecución SPMD + Vectorización: " << diff.count() << " segundos\n";
     
     return 0;
 }
