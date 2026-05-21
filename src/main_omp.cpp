@@ -9,7 +9,7 @@ const int HEIGHT = 4320;
 const int MAX_ITER = 1000;
 
 void generateMandelbrotOMP(std::vector<int>& image) {
-    #pragma omp parallel for
+    #pragma omp parallel for schedule(dynamic, 16)
     for (int y = 0; y < HEIGHT; ++y) {
         for (int x = 0; x < WIDTH; ++x) {
             std::complex<float> point((float)x/WIDTH * 3.5f - 2.5f, (float)y/HEIGHT * 2.0f - 1.0f);
